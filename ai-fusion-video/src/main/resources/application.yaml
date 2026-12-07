@@ -1,0 +1,147 @@
+spring:
+  application:
+    name: ai-fusion-video
+
+  datasource:
+    hikari:
+      connection-init-sql: "SET time_zone = '${app.mysql.session-time-zone}'"
+
+  threads:
+    virtual:
+      enabled: true
+
+  servlet:
+    multipart:
+      max-file-size: 100MB
+      max-request-size: 100MB
+
+  # Mono/Flux 返回值的异步请求超时。容器默认 30 秒，远短于视频反推等一次性模型调用
+  # 的耗时（实测 52 秒素材约 130 秒），超时会被中断并返回 500。
+  # 流式接口每次写出都会重置该计时，不受影响。
+  mvc:
+    async:
+      request-timeout: 9m
+
+  profiles:
+    active: local
+
+  # Flyway
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+# MyBatis-Plus
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+      logic-delete-field: deleted
+      logic-delete-value: true
+      logic-not-delete-value: false
+
+# Swagger
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+server:
+  port: 18080
+  forward-headers-strategy: framework
+
+# 应用配置
+app:
+  # Java 时区使用 IANA Zone ID；MySQL 会话使用无需安装命名时区表的 UTC 偏移。
+  time-zone: ${APP_TIME_ZONE:Asia/Shanghai}
+  mysql:
+    session-time-zone: ${MYSQL_SESSION_TIME_ZONE:+08:00}
+  cors:
+    # 默认全局允许跨域；生产环境可通过 CORS_ALLOWED_ORIGIN_PATTERNS 配置明确来源，多个值使用逗号分隔。
+    allowed-origin-patterns: ${CORS_ALLOWED_ORIGIN_PATTERNS:*}
+  storage:
+    local-base-path: ./data/media
+  agent-workspace:
+    local-base-path: ${AGENT_WORKSPACE_LOCAL_PATH:./data/agent-workspace}
+  skill-store:
+    # 本地 Skill 仓库目录（启动时自动扫描并初始化商店）
+    # 默认指向模块内的 skills/，使本地 IDE / mvn 启动即可加载；容器部署用环境变量覆盖为 /data/skills。
+    local-dir: ${SKILL_STORE_LOCAL_DIR:./skills}
+    # Skill 包缓存目录
+    cache-dir: ${SKILL_STORE_CACHE_DIR:./data/skill-store-cache}
+
+video:
+  compose:
+    ffmpeg-path: ${VIDEO_COMPOSE_FFMPEG_PATH:ffmpeg}
+    ffprobe-path: ${VIDEO_COMPOSE_FFPROBE_PATH:ffprobe}
+
+fusion:
+  agentscope:
+    v2:
+      cache:
+        maximum-size: 64
+        expire-after-access: 30m
+        capacity-wait: 5s
+      state:
+        mode: mysql
+        database-name: "ai_fusion_video"
+        table-name: "afv_agent_state"
+      ingress:
+        max-events: 4096
+        max-bytes: 8388608
+        coalesce-delay: 50ms
+        coalesce-max-chars: 1024
+      execution:
+        owner-lease: 30s
+        run-timeout: 30m
+        confirmation-timeout: 48h
+        max-iters: 999
+      skills:
+        enabled: true
+        fail-fast: true
+        display-names: {}
+        repositories:
+          bundled:
+            location: classpath:agentscope/skills
+            lazy: false
+      mcp:
+        enabled: ${AGENTSCOPE_MCP_ENABLED:false}
+        fail-fast: true
+        servers: {}
+
+# 火山引擎语音服务（BigASR 录音文件识别），用于视频反推的口播/画外音转写。
+# 凭证与 Ark doubao 的 api_config 相互独立，需单独配置；未配置时反推自动降级为无文字稿模式。
+speech:
+  bytedance:
+    enabled: true
+    api-key: ${SPEECH_BYTEDANCE_API_KEY:}
+    app-id: ${SPEECH_BYTEDANCE_APP_ID:}
+    token: ${SPEECH_BYTEDANCE_TOKEN:}
+    ffmpeg-bin: ${SPEECH_FFMPEG_BIN:ffmpeg}
+    poll-seconds: 180
+
+# 参考视频反推。
+# video-fps 决定方舟对参考视频的抽帧率（官方区间 0.2-5，默认 1）。
+# 1fps 下 1 秒的镜头只落 1 帧，「走近+搭肩」这类连续动作会被压成一个静态姿势，
+# 反推出的剧本看起来像改写了剧情；实测 5fps 能稳定还原走位、运镜与切镜边界。
+# max-tokens 是单次调用的输出额度，推理模型的 reasoning 也占额度，给小了会截断 JSON。
+reverse:
+  video-fps: ${REVERSE_VIDEO_FPS:5.0}
+  max-tokens: ${REVERSE_MAX_TOKENS:393216}
+
+# 分镜镜头素材包：按镜头时间区间从原片裁出参考视频片段/音频片段/首帧截图，
+# 供 Seedance 多模态参考使用。普通分镜默认按 15 秒上限裁切；
+# 复刻工作台会在 customData.maxClipSeconds 写入 30，兼容 Seedance 2.5 单次直出。
+shot-material:
+  enabled: ${SHOT_MATERIAL_ENABLED:true}
+  ffmpeg-bin: ${SHOT_MATERIAL_FFMPEG_BIN:${SPEECH_FFMPEG_BIN:ffmpeg}}
+  max-clip-seconds: 15
+  min-clip-seconds: 4
+  ffmpeg-timeout-seconds: 120
+  # 生成时若无素材缓存，是否允许现场裁切（每镜多几秒，失败自动降级）
+  auto-generate-on-demand: ${SHOT_MATERIAL_AUTO_GENERATE:true}
+  # prefer：有原片素材且模型支持参考视频时优先多模态参考复刻（忽略首帧）；off：只用首帧/文本模式
+  replicate-mode: ${SHOT_MATERIAL_REPLICATE_MODE:prefer}
